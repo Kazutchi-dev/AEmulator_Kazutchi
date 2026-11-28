@@ -1,0 +1,26 @@
+name: Verified legacy artifact cleanup
+on:
+  push:
+    branches: [ci/actions-inventory-20261129]
+    paths: ['.github/workflows/verified-legacy-artifact-cleanup-20261129.yml']
+permissions:
+  actions: write
+jobs:
+  cleanup:
+    if: github.repository == 'Kazutchi-dev/AEmulator_Kazutchi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify restored backup identity and delete only legacy artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Kazutchi-dev/AEmulator_Kazutchi'
+          base="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$base/runs/44747065885" --jq '.status' | grep -qx completed
+          gh api "$base/artifacts/14632884763" | jq -e '.id == 14632884763 and .workflow_run.id == 44747065885 and .size_in_bytes == 59907950 and .digest == "sha256:86166d204e231680071c9b9f04f45d89b006ffe751086c8b67fcc85aafd10038" and .name == "AEmulator-Kazutchi-0.0.0.4" and .expired == false'
+          gh api --method DELETE "$base/artifacts/14632884763"
+          gh api --paginate --slurp "$base/artifacts?per_page=100" | jq -e 'all(.[].artifacts[]; .id != 14632884763)'
+          gh api --paginate --slurp "$base/artifacts?per_page=100" | jq -c '[.[].artifacts[]|select(.expired==false)]|{count:length,total_bytes:(map(.size_in_bytes)|add//0)}'
