@@ -1,0 +1,22 @@
+name: Read-only Actions storage inventory
+on:
+  push:
+    branches: [ci/actions-inventory-20261129]
+    paths: ['.github/workflows/actions-storage-inventory-20261129.yml']
+permissions:
+  actions: read
+jobs:
+  inventory:
+    if: github.repository == 'Kazutchi-dev/AEmulator_Kazutchi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Inventory all artifacts and cache usage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="repos/$GITHUB_REPOSITORY/actions"
+          gh api --paginate --slurp "$base/artifacts?per_page=100" | jq -c '[.[].artifacts[] | select(.expired == false) | {id,name,size_in_bytes,digest,created_at,expires_at,run_id:.workflow_run.id}] | {count:length,total_bytes:(map(.size_in_bytes)|add//0),artifacts:.}'
+          gh api "$base/cache/usage" || echo "Cache usage unavailable"
