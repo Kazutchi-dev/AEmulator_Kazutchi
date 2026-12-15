@@ -204,7 +204,13 @@ class VmActivity : ComponentActivity() {
             (android.os.Build.VERSION.SDK_INT >= 37 || java.io.File(vm.paths.dir, "glopen").isFile)
         val direct = !vm.recoveryMode && s.gpu &&
             ((vm.engine == Engine.N64 && vm.kernel.gpuBridge64) || (vm.engine == Engine.KK && (vm.gpuDirect || kkDirectCandidate)))
-        if (direct) { surfaceView.holder.setFixedSize(gw, gh); guest.direct = { app.aemu.core.GlHost.presented() } }
+        if (direct) {
+            surfaceView.holder.setFixedSize(gw, gh)
+            // A candidate is not necessarily active: an ANGLE failure or a legacy guest can use fb0 instead.
+            guest.direct = {
+                if (vm.engine == Engine.KK && !vm.gpuDirect) 0L else app.aemu.core.GlHost.presented()
+            }
+        }
         surfaceView.visibility = if (direct) View.VISIBLE else View.GONE
         box.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
         box.addView(guest, FrameLayout.LayoutParams(-1, -1))

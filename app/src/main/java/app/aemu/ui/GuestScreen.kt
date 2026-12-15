@@ -25,7 +25,7 @@ class GuestScreen(ctx: Context, private val w: Int, private val h: Int) : View(c
     var input: InputService? = null
     var fb: File? = null
     @Volatile var passthrough = false
-        set(v) { field = v; postInvalidate() }
+        set(v) { if (field != v) { field = v; postInvalidateOnAnimation() } }
     @Volatile var fps = 0f
         private set
     /** frames this screen has shown since the view started, by either path (the testers compare it with the guest's count) */
@@ -63,33 +63,51 @@ class GuestScreen(ctx: Context, private val w: Int, private val h: Int) : View(c
     private var quiet = 0
     @Volatile private var live = false
     private val gate = Object()
+    private var generation = 0L
+    private var wakePending = false
     private val paint = Paint().apply { isFilterBitmap = true }
     private val dst = Rect()
 
     fun start() {
-        if (live) return
-        live = true
+        val token = synchronized(gate) {
+            if (live) return
+            live = true
+            ++generation
+        }
         Thread({
-            while (live) {
+            while (true) {
+                synchronized(gate) {
+                    if (!live || token != generation) return@Thread
+                    wakePending = false
+                }
                 runCatching { tick() }
-                // FrameBell wakes this worker when fb0 changes; 16 ms is only a safety poll, avoiding 5 ms idle wakeups.
-                synchronized(gate) { runCatching { gate.wait(16L) } }
+                // Do not lose a FrameBell received during tick(). Align UI invalidation with host vsync.
+                synchronized(gate) {
+                    if (!live || token != generation) return@Thread
+                    if (!wakePending) runCatching { gate.wait(16L) }
+                }
             }
         }, "guest-fb").apply { isDaemon = true; start() }
     }
 
-    fun stop() { live = false }
+    fun stop() {
+        synchronized(gate) {
+            live = false
+            generation++
+            gate.notifyAll()
+        }
+    }
 
     /** Copy of the last frame shown from fb0 (software path); null in GPU passthrough or before the first frame. */
     fun snapshot(): Bitmap? = if (passthrough) null else bmp?.copy(Bitmap.Config.ARGB_8888, false)
 
-    fun poke() { quiet = 0; synchronized(gate) { gate.notifyAll() } }
+    fun poke() { synchronized(gate) { wakePending = true; gate.notifyAll() } }
 
     private fun tick() {
         val d = direct
         if (d != null) {
             val n = d()
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             if (n < directSeen) { directSeen = n; passthrough = false; lastHash = 0 }      // (the guest started again)
             else if (n != directSeen) {
                 directFrames += n - directSeen
@@ -165,11 +183,11 @@ class GuestScreen(ctx: Context, private val w: Int, private val h: Int) : View(c
                 lastHash = hash
                 changed++
                 shown++
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.elapsedRealtime()
                 if (changedAt == 0L) changedAt = now
                 if (now - changedAt > 1000) { fps = changed * 1000f / (now - changedAt); changed = 0; changedAt = now; android.util.Log.d("aemu-screen", "fb0 %.1f fps".format(fps)) }
             }
-            postInvalidate()
+            postInvalidateOnAnimation()
         }
     }
 

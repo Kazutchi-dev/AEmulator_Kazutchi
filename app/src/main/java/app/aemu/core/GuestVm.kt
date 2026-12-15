@@ -280,18 +280,25 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         val openGlFlag = File(paths.dir, "glopen")
         val autoAngleMarker = File(paths.dir, "glopen.angle-auto")
         val hostPrefersAngle = android.os.Build.VERSION.SDK_INT >= 37
-        // Remove only AEmulator-managed flags when their host requirement disappears or GPU is disabled.
-        if (autoAngleMarker.exists() && (!hostPrefersAngle || !s.gpu)) {
+        val autoRouteAllowed = GuestGraphicsPolicy.autoAngle(
+            android.os.Build.VERSION.SDK_INT, engine == Engine.KK, img.api, img.brand, img.skin, s.gpu
+        )
+        // Only remove app-managed flags. A manually selected glopen route remains available.
+        if (autoAngleMarker.exists() && !autoRouteAllowed) {
             openGlFlag.delete()
             autoAngleMarker.delete()
             if (!hostPrefersAngle) {
                 log("graphics: automatic ANGLE route disabled on this older host OS")
-            } else {
+            } else if (!s.gpu) {
                 log("graphics: automatic ANGLE route removed because GPU acceleration is disabled")
+            } else {
+                log("graphics: automatic ANGLE route removed for guest compatibility")
             }
         }
-        val autoAngleBridge = engine == Engine.KK && s.gpu && img.api >= 19 &&
-            hostPrefersAngle && (!openGlFlag.exists() || autoAngleMarker.exists())
+        if (hostPrefersAngle && s.gpu && engine == Engine.KK && img.api >= 19 && !autoRouteAllowed && !openGlFlag.exists()) {
+            log("graphics: legacy HTC Sense compatibility; keeping hardware GPU on via isolated glserverd")
+        }
+        val autoAngleBridge = autoRouteAllowed && (!openGlFlag.exists() || autoAngleMarker.exists())
         if (autoAngleBridge) {
             paths.dir.mkdirs()
             if (!openGlFlag.exists()) openGlFlag.writeText("2")
@@ -1140,8 +1147,13 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
                 for (name in dead) {
                     if (stopping) break
                     val p = synchronized(procs) { procs[name] } ?: continue
+                    // The dead-name snapshot can become stale when restarting zygote also replaces
+                    // zygote_secondary. Never handle a newly started live process as a dead one.
+                    if (p.isAlive) continue
                     val code = runCatching { p.exitValue() }.getOrDefault(-1)
                     if (name == "zygote" || name == "zygote_secondary") {
+                        // Remove the exact dead instance before restartZygote() registers its replacement.
+                        synchronized(procs) { if (procs[name] === p) procs.remove(name) }
                         if (plannedRestart) {
                             plannedRestart = false
                             killZygoteChildren()
@@ -1166,7 +1178,6 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
                                 restartZygote()
                             }
                         }
-                        synchronized(procs) { procs.remove(name) }
                         continue
                     }
                     val n = restarts.getOrDefault(name, 0)
