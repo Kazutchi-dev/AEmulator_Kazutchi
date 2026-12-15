@@ -679,6 +679,15 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
             svc.waitSocket?.let { sock -> waitFor("socket $sock", 20_000) { paths.socket(sock).exists() } }
             val socketWaitMs = SystemClock.elapsedRealtime() - socketAt
             if (svc.delayMs > 0) Thread.sleep(svc.delayMs)
+            if (engine == Engine.KK && img.api == 19 && svc.name == "servicemanager") {
+                val manager = synchronized(procs) { procs[svc.name] }
+                if (manager != null && !manager.isAlive) {
+                    val code = runCatching { manager.exitValue() }.getOrDefault(-1)
+                    val tail = runCatching { paths.log(svc.name).readLines().takeLast(12).joinToString(" | ").takeLast(1800) }.getOrDefault("")
+                    if (tail.isNotBlank()) log("servicemanager diagnostic: $tail")
+                    error("servicemanager exited (code $code) before graphics startup; see servicemanager and binderd logs")
+                }
+            }
             val serviceElapsed = SystemClock.elapsedRealtime() - serviceAt
             if (serviceElapsed >= 250L) log("boot timing: ${svc.name} start=${serviceElapsed} ms (socket=${socketWaitMs} ms, configuredDelay=${svc.delayMs} ms)")
         }
@@ -696,13 +705,9 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         when (engine) {
             Engine.KK -> {
                 val bin = paths.nativeBin(engine.binderd).absolutePath
-                val runnerBin = paths.nativeBin(engine.runner)
-                val cmd = if (runnerBin.canExecute() && paths.props.isFile)
-                    listOf(runnerBin.absolutePath, paths.props.absolutePath, "30", bin, "-s", sock)
-                else listOf(bin, "-s", sock)
-                log(if (cmd.first() == runnerBin.absolutePath) "binder: launching through dhdrun for process-group isolation"
-                    else "binder: dhdrun unavailable; using direct launch")
-                spawn("binderd", cmd, emptyMap())
+                // Host-native binderd does not need guest property or environment translation.
+                log("binder: launching host-native daemon directly")
+                spawn("binderd", listOf(bin, "-s", sock), emptyMap())
             }
             Engine.N64 -> {
                 val env = if (File(paths.bin, "binder.verbose").exists()) mapOf("AEMU_BINDER_VERBOSE" to "1") else emptyMap()
@@ -1139,13 +1144,14 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         runCatching { power.writeText(""); power.setWritable(true, false) }
         Thread({
             var restarts = HashMap<String, Int>()
-            while (!stopping) {
+            while (!stopping && state != State.FAILED) {
                 Thread.sleep(3000)
+                if (stopping || state == State.FAILED) break
                 if (power.length() > 0) { val v = runCatching { power.readText().trim() }.getOrDefault("reboot"); power.writeText(""); powerRequest(v) }
                 if (img.api >= 14) runCatching { dns.ensure() }
                 val dead = synchronized(procs) { procs.filter { !it.value.isAlive }.keys.toList() }
                 for (name in dead) {
-                    if (stopping) break
+                    if (stopping || state == State.FAILED) break
                     val p = synchronized(procs) { procs[name] } ?: continue
                     // The dead-name snapshot can become stale when restarting zygote also replaces
                     // zygote_secondary. Never handle a newly started live process as a dead one.
@@ -1207,6 +1213,7 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
                             failure = "surfaceflinger failed $limit times during boot (last exit code $code); see surfaceflinger and glbridge logs"
                             log("✖ $failure")
                             setState(State.FAILED)
+                            break
                         }
                     }
                     // родной audio_policy производителя может падать с нашим HAL — подменяем на AOSP

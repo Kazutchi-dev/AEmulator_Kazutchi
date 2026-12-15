@@ -46,11 +46,11 @@ jobs:
         with:
           ndk-version: r27d
 
-      - name: Build dhdrun host executables
+      - name: Test dhdrun source and verify packaged upstream runners
         run: |
-          set -euo pipefail
-          chmod +x native/hostjni/build-dhdrun.sh
-          ./native/hostjni/build-dhdrun.sh
+          python3 native/hostjni/test_dhdrun.py
+          test "$(git hash-object app/src/main/jniLibs/arm64-v8a/libdhdrun_gb.so)" = 4fa60571e81a49a9ed53bd4465d89892d7852652
+          test "$(git hash-object app/src/main/jniLibs/arm64-v8a/libdhdrun_kk.so)" = 2c2dbf7e2a41f7c6b9650c487c1b102058964abe
 
       - name: Build Android 4.4-compatible guest GLES bridge
         run: |
@@ -93,18 +93,18 @@ jobs:
           test -n "$APK"
           apksigner verify --verbose --print-certs "$APK" | tee new-signature.txt
           curl --fail --silent --show-error --location --retry 2 \
-            "https://github.com/Kazutchi-dev/AEmulator_Kazutchi/releases/download/v0.0.0.13/AEmulator-Kazutchi-0.0.0.13.apk" \
+            "https://github.com/Kazutchi-dev/AEmulator_Kazutchi/releases/download/v0.0.0.14/AEmulator-Kazutchi-0.0.0.14.apk" \
             --output previous.apk
           apksigner verify --print-certs previous.apk > previous-signature.txt
           previous="$(grep 'certificate SHA-256 digest:' previous-signature.txt)"
           current="$(grep 'certificate SHA-256 digest:' new-signature.txt)"
           test -n "$previous"
           test "$previous" = "$current"
-          echo "Release signing certificate matches v0.0.0.13"
+          echo "Release signing certificate matches v0.0.0.14"
           BADGING="$(aapt dump badging "$APK")"
           echo "$BADGING" | grep -F "package: name='app.aemu'"
           echo "$BADGING" | grep -F "versionName='${{ steps.version.outputs.name }}'"
-          echo "$BADGING" | grep -F "versionCode='14'"
+          echo "$BADGING" | grep -F "versionCode='15'"
 
       - name: Point the release tag at this build commit
         env:

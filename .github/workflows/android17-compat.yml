@@ -23,9 +23,9 @@ jobs:
           ndk-version: r27d
       - name: Build native guest bridges
         run: |
-          chmod +x native/glbridge/build32.sh native/hostjni/build-dhdrun.sh
+          chmod +x native/glbridge/build32.sh
           ./native/glbridge/build32.sh
-          ./native/hostjni/build-dhdrun.sh
+          python3 native/hostjni/test_dhdrun.py
       - name: Test and build
         run: |
           chmod +x gradlew

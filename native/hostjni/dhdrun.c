@@ -56,9 +56,15 @@ int main(int argc, char **argv) {
     char **env_copy = NULL;
     int env_count = 0;
     while (environ && environ[env_count]) env_count++;
+    env_copy = calloc((size_t)env_count + 1, sizeof(*env_copy));
+    if (!env_copy) { perror("dhdrun: calloc"); return 1; }
+    for (int i = 0; i < env_count; i++) {
+        env_copy[i] = strdup(environ[i]);
+        if (!env_copy[i]) { perror("dhdrun: strdup"); return 1; }
+    }
 
     for (int i = 0; i < env_count; i++) {
-        char *entry = environ[i];
+        char *entry = env_copy[i];
         if (!entry) continue;
 
         if (strncmp(entry, "DHD_SOCK_", 9) == 0) {
@@ -126,22 +132,17 @@ int main(int argc, char **argv) {
         }
     }
 
-    // Clean up DHD_* environment variables
+    // Only consume wrapper directives. QEMU and guest shims need DHD_BINDER,
+    // DHD_GL, DHD_INPUT, DHD_FB_*, DHD_CREDS, etc. intact after exec.
     for (int i = 0; i < env_count; i++) {
-        char *entry = environ[i];
-        if (!entry) continue;
-        if (strncmp(entry, "DHD_", 4) == 0) {
+        char *entry = env_copy[i];
+        if (strncmp(entry, "DHD_SOCK_", 9) == 0 || strncmp(entry, "DHD_ENV_", 8) == 0) {
             char *eq = strchr(entry, '=');
-            if (eq) {
-                char key[128];
-                int kl = (int)(eq - entry);
-                if (kl >= (int)sizeof(key)) kl = sizeof(key) - 1;
-                memcpy(key, entry, kl);
-                key[kl] = '\0';
-                unsetenv(key);
-            }
+            if (eq) { *eq = '\0'; unsetenv(entry); }
         }
+        free(entry);
     }
+    free(env_copy);
 
     // Verify process-group isolation instead of silently assuming it succeeded.
     errno = 0;
