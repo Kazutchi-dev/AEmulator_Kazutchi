@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - investigation/htc-one-44-runtime-crash
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -81,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleStandardRelease
+          ./gradlew --no-daemon testStandardDebugUnitTest assembleStandardRelease
           mkdir -p release-output
           cp app/build/outputs/apk/standard/release/*.apk "release-output/AEmulator-Kazutchi-${{ steps.version.outputs.name }}.apk"
           test -s release-output/*.apk
@@ -93,18 +91,34 @@ jobs:
           export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
           APK="$(find release-output -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$APK"
-          apksigner verify --verbose "$APK"
+          apksigner verify --verbose --print-certs "$APK" | tee new-signature.txt
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/Kazutchi-dev/AEmulator_Kazutchi/releases/download/v0.0.0.13/AEmulator-Kazutchi-0.0.0.13.apk" \
+            --output previous.apk
+          apksigner verify --print-certs previous.apk > previous-signature.txt
+          previous="$(grep 'certificate SHA-256 digest:' previous-signature.txt)"
+          current="$(grep 'certificate SHA-256 digest:' new-signature.txt)"
+          test -n "$previous"
+          test "$previous" = "$current"
+          echo "Release signing certificate matches v0.0.0.13"
           BADGING="$(aapt dump badging "$APK")"
           echo "$BADGING" | grep -F "package: name='app.aemu'"
           echo "$BADGING" | grep -F "versionName='${{ steps.version.outputs.name }}'"
+          echo "$BADGING" | grep -F "versionCode='14'"
 
       - name: Point the release tag at this build commit
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          git tag --force "$RELEASE_TAG" "$GITHUB_SHA"
-          git push --force origin "refs/tags/$RELEASE_TAG"
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" > existing-tag.txt; then
+            test "$(cut -f1 existing-tag.txt)" = "$GITHUB_SHA" || { echo "::error::Release tag already belongs to another commit"; exit 1; }
+          else
+            result=$?
+            test "$result" -eq 2
+            git tag "$RELEASE_TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
 
       - name: Publish GitHub Release with release notes
         uses: softprops/action-gh-release@v2
